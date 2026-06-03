@@ -1,0 +1,148 @@
+// =============================================================================
+// ZScore III  —  Multi-Timeframe Z-Score Confluence Indicator
+// Author    : chuckles-TA
+// Created   : 2026-06-03
+// Licence   : MIT
+// -----------------------------------------------------------------------------
+// Description:
+//   Plots three price Z-scores and three mirrored volume Z-scores on a unified
+//   ±3σ grid.  Lookback windows are user-configurable (defaults: 1000 / 200 / 20).
+//   Volume Z-scores drive both an optional histogram and a subtle background
+//   colour tint signalling statistically elevated volume.
+//
+// Visual layout (separate pane):
+//   • Sigma band shading  : neutral 0–±1σ | soft yellow ±1–±2σ | soft red/blue ±2–±3σ+
+//   • Price Z lines       : thick (LT) / medium (MT) / thin (ST)
+//   • Volume Z histogram  : scaled, semi-transparent, below the zero line
+//   • Background tint     : warm when any volume Z > vol_bg_thresh (default 2.0)
+// =============================================================================
+
+//@version=6
+indicator(title="ZScore III", shorttitle="ZIII", overlay=false, max_bars_back=5000)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GROUPS
+// ─────────────────────────────────────────────────────────────────────────────
+var string GRP_LB   = "Lookback Windows"
+var string GRP_PZ   = "Price Z-Score Display"
+var string GRP_VZ   = "Volume Z-Score Display"
+var string GRP_BAND = "Sigma Band Shading"
+var string GRP_BG   = "Volume Background Tint"
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INPUTS — Lookback Windows
+// ─────────────────────────────────────────────────────────────────────────────
+i_lb_lt = input.int(1000, "Long-Term  lookback (bars)",  minval=50,  group=GRP_LB, tooltip="Macro / structural baseline.")
+i_lb_mt = input.int(200,  "Mid-Term   lookback (bars)",  minval=20,  group=GRP_LB, tooltip="Cyclical / swing context.")
+i_lb_st = input.int(20,   "Short-Term lookback (bars)",  minval=5,   group=GRP_LB, tooltip="Immediate momentum / noise.")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INPUTS — Price Z-Score Display
+// ─────────────────────────────────────────────────────────────────────────────
+i_src       = input.source(close, "Price source",         group=GRP_PZ)
+i_pz_lt_show = input.bool(true,  "Show LT price Z",       group=GRP_PZ)
+i_pz_mt_show = input.bool(true,  "Show MT price Z",       group=GRP_PZ)
+i_pz_st_show = input.bool(true,  "Show ST price Z",       group=GRP_PZ)
+i_pz_lt_col  = input.color(color.new(#37474F, 0),   "LT colour (thick)",   group=GRP_PZ)
+i_pz_mt_col  = input.color(color.new(#7B1FA2, 0),   "MT colour (medium)",  group=GRP_PZ)
+i_pz_st_col  = input.color(color.new(#E53935, 0),   "ST colour (thin)",    group=GRP_PZ)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INPUTS — Volume Z-Score Display
+// ─────────────────────────────────────────────────────────────────────────────
+i_vz_show     = input.bool(true,  "Show volume Z histogram", group=GRP_VZ)
+i_vz_scale    = input.float(0.4,  "Histogram scale (0–1)",   minval=0.05, maxval=1.0, step=0.05, group=GRP_VZ,
+                             tooltip="Scales volume Z histogram so it doesn't compete with price Z lines.  0.4 = 40% of full height.")
+i_vz_col_pos  = input.color(color.new(#00897B, 60), "Vol Z colour (positive)", group=GRP_VZ)
+i_vz_col_neg  = input.color(color.new(#F57F17, 60), "Vol Z colour (negative)", group=GRP_VZ)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INPUTS — Sigma Band Shading
+// ─────────────────────────────────────────────────────────────────────────────
+i_band_show  = input.bool(true, "Show sigma band shading", group=GRP_BAND)
+i_band_col_1 = input.color(color.new(#FFEB3B, 92), "±1σ – ±2σ  fill",  group=GRP_BAND)
+i_band_col_2 = input.color(color.new(#F44336, 88), "+2σ – +3σ  fill",  group=GRP_BAND)
+i_band_col_3 = input.color(color.new(#2196F3, 88), "−2σ – −3σ  fill",  group=GRP_BAND)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// INPUTS — Volume Background Tint
+// ─────────────────────────────────────────────────────────────────────────────
+i_bg_show    = input.bool(true,  "Enable volume background tint", group=GRP_BG)
+i_bg_thresh  = input.float(2.0,  "Trigger threshold (σ)",  minval=0.5, maxval=4.0, step=0.25, group=GRP_BG,
+                            tooltip="Background tints when ANY volume Z-score exceeds this threshold.")
+i_bg_col_hi  = input.color(color.new(#FF6F00, 93), "High-volume tint colour", group=GRP_BG)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Z-SCORE FUNCTION
+// ─────────────────────────────────────────────────────────────────────────────
+zscore(src, len) =>
+    m = ta.sma(src, len)
+    s = ta.stdev(src, len)
+    s != 0 ? (src - m) / s : 0.0
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PRICE Z-SCORES
+// ─────────────────────────────────────────────────────────────────────────────
+pz_lt = zscore(i_src, i_lb_lt)
+pz_mt = zscore(i_src, i_lb_mt)
+pz_st = zscore(i_src, i_lb_st)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// VOLUME Z-SCORES
+// ─────────────────────────────────────────────────────────────────────────────
+vz_lt = zscore(volume, i_lb_lt)
+vz_mt = zscore(volume, i_lb_mt)
+vz_st = zscore(volume, i_lb_st)
+
+// Composite volume Z for background tint (max of the three absolute values)
+vz_max = math.max(math.abs(vz_lt), math.abs(vz_mt), math.abs(vz_st))
+
+// Histogram: use mid-term volume Z as the representative series (most balanced)
+vz_hist = vz_mt * i_vz_scale
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BACKGROUND TINT
+// ─────────────────────────────────────────────────────────────────────────────
+bgcolor(i_bg_show and vz_max >= i_bg_thresh ? i_bg_col_hi : na, title="Volume spike tint")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SIGMA BAND SHADING  (plotted before lines so lines render on top)
+// ─────────────────────────────────────────────────────────────────────────────
+h3p = plot( 3.0, "  +3σ", color=na, display=display.none)
+h2p = plot( 2.0, "  +2σ", color=color.new(chart.fg_color, 80), linewidth=1)
+h1p = plot( 1.0, "  +1σ", color=color.new(chart.fg_color, 85), linewidth=1)
+h0  = plot( 0.0, "   0",  color=color.new(chart.fg_color, 60), linewidth=1)
+h1n = plot(-1.0, "  −1σ", color=color.new(chart.fg_color, 85), linewidth=1)
+h2n = plot(-2.0, "  −2σ", color=color.new(chart.fg_color, 80), linewidth=1)
+h3n = plot(-3.0, "  −3σ", color=na, display=display.none)
+
+if i_band_show
+    fill(h2p, h3p, color=i_band_col_2, title="Extreme high zone")
+    fill(h1p, h2p, color=i_band_col_1, title="Alert high zone")
+    fill(h1n, h2n, color=i_band_col_1, title="Alert low zone")
+    fill(h2n, h3n, color=i_band_col_3, title="Extreme low zone")
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PRICE Z-SCORE LINES
+// ─────────────────────────────────────────────────────────────────────────────
+plot(i_pz_lt_show ? pz_lt : na, "Price Z  LT", color=i_pz_lt_col, linewidth=3)
+plot(i_pz_mt_show ? pz_mt : na, "Price Z  MT", color=i_pz_mt_col, linewidth=2)
+plot(i_pz_st_show ? pz_st : na, "Price Z  ST", color=i_pz_st_col, linewidth=1)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// VOLUME Z-SCORE HISTOGRAM
+// ─────────────────────────────────────────────────────────────────────────────
+plot(i_vz_show ? vz_hist : na, "Vol Z  MT (scaled)",
+     color  = vz_hist >= 0 ? i_vz_col_pos : i_vz_col_neg,
+     style  = plot.style_histogram,
+     linewidth = 2)
+
+// ─────────────────────────────────────────────────────────────────────────────
+// TOOLTIPS  (data window)
+// ─────────────────────────────────────────────────────────────────────────────
+plot(pz_lt, "⬤ Price Z LT (raw)", color=na, display=display.data_window)
+plot(pz_mt, "⬤ Price Z MT (raw)", color=na, display=display.data_window)
+plot(pz_st, "⬤ Price Z ST (raw)", color=na, display=display.data_window)
+plot(vz_lt, "⬤ Vol  Z LT (raw)", color=na, display=display.data_window)
+plot(vz_mt, "⬤ Vol  Z MT (raw)", color=na, display=display.data_window)
+plot(vz_st, "⬤ Vol  Z ST (raw)", color=na, display=display.data_window)
